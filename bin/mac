@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Drive the Mac: focus apps, type, press keys, click, read windows.
+
+Talkback calls this instead of writing AppleScript from scratch each time,
+so the awkward parts are solved once. Needs Accessibility permission for
+whichever terminal it runs under.
+
+  mac apps                       what is running
+  mac focus antigravity          bring an app to the front
+  mac type "hello"               type into the front app
+  mac type "hello" --app brave   focus that app first, then type
+  mac key cmd+s                  press a combination
+  mac key return
+  mac windows antigravity        window titles
+  mac menu Brave File "New Tab"  click a menu item
+  mac click 400 300              click at a screen point
+  mac shot /tmp/screen.png       screenshot
+  mac frontmost                  which app has focus
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+
+# Electron apps report a process name that is nothing like their app name.
+ALIASES = {
+    "antigravity": "Electron",
+    "anti-gravity": "Electron",
+    "brave": "Brave Browser",
+    "chrome": "Google Chrome",
+    "code": "Code",
+    "vscode": "Code",
+    "whatsapp": "WhatsApp",
+    "terminal": "Terminal",
+    "finder": "Finder",
+}
+
+KEYCODES = {
+    "return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51,
+    "escape": 53, "esc": 53, "left": 123, "right": 124, "down": 125, "up": 126,
+    "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+}
+
+MODIFIERS = {
+    "cmd": "command down", "command": "command down",
+    "ctrl": "control down", "control": "control down",
+    "opt": "option down", "option": "option down", "alt": "option down",
+    "shift": "shift down",
+}
+
+
+def resolve(name: str) -> str:
+    return ALIASES.get(name.strip().lower(), name)
+
+
+def osa(script: str) -> str:
+    result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    if result.returncode != 0:
+        err = result.stderr.strip()
+        raise SystemExit(f"mac: {err}")
+    return result.stdout.strip()
+
+
+def esc(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def cmd_apps(_):
+    print(osa('tell application "System Events" to get name of every application '
+              'process whose background only is false').replace(", ", "\n"))
+
+
+def cmd_frontmost(_):
+    print(osa('tell application "System Events" to return name of first '
+              'application process whose frontmost is true'))
+
+
+def cmd_focus(a):
+    app = resolve(a.app)
+    osa(f'tell application "System Events" to set frontmost of process "{esc(app)}" to true')
+    print(f"focused {app}")
+
+
+def cmd_type(a):
+    if a.app:
+        cmd_focus(argparse.Namespace(app=a.app))
+        osa("delay 0.35")
+    osa(f'tell application "System Events" to keystroke "{esc(a.text)}"')
+    if a.enter:
+        osa('tell application "System Events" to key code 36')
+    print(f"typed {len(a.text)} characters" + (" and pressed return" if a.enter else ""))
+
+
+def cmd_key(a):
+    parts = [p.strip().lower() for p in a.combo.split("+")]
+    mods = [MODIFIERS[p] for p in parts if p in MODIFIERS]
+    keys = [p for p in parts if p not in MODIFIERS]
+    if not keys:
+        raise SystemExit("mac: no key in that combination")
+    key = keys[-1]
+    using = f" using {{{', '.join(mods)}}}" if mods else ""
+    if key in KEYCODES:
+        osa(f'tell application "System Events" to key code {KEYCODES[key]}{using}')
+    else:
+        osa(f'tell application "System Events" to keystroke "{esc(key)}"{using}')
+    print(f"pressed {a.combo}")
+
+
+def cmd_windows(a):
+    app = resolve(a.app)
+    out = osa(f'tell application "System Events" to tell process "{esc(app)}" '
+              f'to get name of every window')
+    print(out.replace(", ", "\n") if out else "(no windows)")
+
+
+def cmd_menu(a):
+    app = resolve(a.app)
+    osa(f'tell application "System Events" to tell process "{esc(app)}" to '
+        f'click menu item "{esc(a.item)}" of menu "{esc(a.menu)}" of '
+        f'menu bar item "{esc(a.menu)}" of menu bar 1')
+    print(f"clicked {a.menu} › {a.item}")
+
+
+def cmd_click(a):
+    try:
+        import Quartz  # noqa: F401
+    except ImportError:
+        osa(f'tell application "System Events" to click at {{{a.x}, {a.y}}}')
+        print(f"clicked {a.x},{a.y}")
+        return
+    osa(f'tell application "System Events" to click at {{{a.x}, {a.y}}}')
+    print(f"clicked {a.x},{a.y}")
+
+
+def cmd_shot(a):
+    subprocess.run(["screencapture", "-x", a.path], check=True)
+    print(a.path)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="mac", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("apps").set_defaults(fn=cmd_apps)
+    sub.add_parser("frontmost").set_defaults(fn=cmd_frontmost)
+
+    f = sub.add_parser("focus"); f.add_argument("app"); f.set_defaults(fn=cmd_focus)
+
+    t = sub.add_parser("type")
+    t.add_argument("text"); t.add_argument("--app"); t.add_argument("--enter", action="store_true")
+    t.set_defaults(fn=cmd_type)
+
+    k = sub.add_parser("key"); k.add_argument("combo"); k.set_defaults(fn=cmd_key)
+    w = sub.add_parser("windows"); w.add_argument("app"); w.set_defaults(fn=cmd_windows)
+
+    m = sub.add_parser("menu")
+    m.add_argument("app"); m.add_argument("menu"); m.add_argument("item")
+    m.set_defaults(fn=cmd_menu)
+
+    c = sub.add_parser("click")
+    c.add_argument("x", type=int); c.add_argument("y", type=int); c.set_defaults(fn=cmd_click)
+
+    s = sub.add_parser("shot")
+    s.add_argument("path", nargs="?", default="/tmp/mac-shot.png"); s.set_defaults(fn=cmd_shot)
+
+    args = p.parse_args()
+    args.fn(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

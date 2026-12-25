@@ -1,0 +1,16 @@
+# Core
+numpy>=1.26
+sounddevice>=0.4.6
+requests>=2.31
+
+# The Claude Code session this talks to
+claude-agent-sdk>=0.1.0
+
+# Transcription on Apple silicon. parakeet-mlx is the default engine;
+# mlx-whisper is the fallback and handles languages parakeet does not.
+mlx>=0.18
+parakeet-mlx>=0.2
+mlx-whisper>=0.4
+
+# Push to talk. Optional: without it, Talkback uses enter to talk.
+pynput>=1.7

@@ -1,0 +1,9 @@
+.venv/
+.env
+logs/*.jsonl
+logs/*.md
+logs/*.log
+scratch/*
+!scratch/.gitkeep
+__pycache__/
+*.pyc
